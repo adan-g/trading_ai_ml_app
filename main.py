@@ -24,10 +24,10 @@ TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID")
 
 TABLE_NAME = "signals"
 
-MODEL_FILE = "/var/data/random_forest_model.pkl"
-ENCODERS_FILE = "/var/data/label_encoders.pkl"
+MODEL_FILE = "/var/data/random_forest_model_v3.pkl"
+ENCODERS_FILE = "/var/data/label_encoders_v3.pkl"
 
-MODEL_VERSION = "random_forest_v2"
+MODEL_VERSION = "random_forest_v3"
 
 ML_THRESHOLD = float(os.getenv("ML_THRESHOLD", "0.60"))
 
@@ -38,31 +38,43 @@ FEATURE_COLUMNS = [
     "side",
     "timeframe",
     "risk_reward",
-    "fast_ema",
-    "slow_ema",
-    "ema_distance",
+
     "ema_distance_atr",
-    "atr",
+
+    "atr_percent",
+
     "rsi",
     "rsi_zone",
     "rsi_above_50",
     "rsi_slope",
-    "candle_body",
-    "upper_wick",
-    "lower_wick",
+
+    "candle_body_atr",
+    "upper_wick_atr",
+    "lower_wick_atr",
+
+    "candle_open_atr",
+    "candle_high_atr",
+    "candle_low_atr",
+
     "touching_bsl",
     "touching_ssl",
+
     "closest_bsl_distance_atr",
     "closest_ssl_distance_atr",
+
     "closest_4h_bsl_distance_atr",
     "closest_4h_ssl_distance_atr",
+
     "closest_zone_type",
     "closest_zone_age",
+
     "active_bsl_count",
     "active_ssl_count",
+
     "session",
     "day_of_week",
     "hour",
+
     "trend_1h",
     "trend_4h",
 ]
@@ -71,13 +83,18 @@ FEATURE_COLUMNS = [
 CATEGORICAL_COLUMNS = [
     "side",
     "timeframe",
+
     "rsi_zone",
     "rsi_above_50",
+
     "touching_bsl",
     "touching_ssl",
+
     "closest_zone_type",
+
     "session",
     "day_of_week",
+
     "trend_1h",
     "trend_4h",
 ]
@@ -85,23 +102,33 @@ CATEGORICAL_COLUMNS = [
 
 NUMERIC_COLUMNS = [
     "risk_reward",
-    "fast_ema",
-    "slow_ema",
-    "ema_distance",
+
     "ema_distance_atr",
-    "atr",
+
+    "atr_percent",
+
     "rsi",
     "rsi_slope",
-    "candle_body",
-    "upper_wick",
-    "lower_wick",
+
+    "candle_body_atr",
+    "upper_wick_atr",
+    "lower_wick_atr",
+
+    "candle_open_atr",
+    "candle_high_atr",
+    "candle_low_atr",
+
     "closest_bsl_distance_atr",
     "closest_ssl_distance_atr",
+
     "closest_4h_bsl_distance_atr",
     "closest_4h_ssl_distance_atr",
+
     "closest_zone_age",
+
     "active_bsl_count",
     "active_ssl_count",
+
     "hour",
 ]
 
@@ -160,7 +187,9 @@ def get_completed_signals():
 
     if response.status_code not in [200, 201]:
         raise Exception(
-            f"Supabase error: {response.status_code} - {response.text}"
+            f"Supabase error: "
+            f"{response.status_code} - "
+            f"{response.text}"
         )
 
     rows = response.json()
@@ -217,26 +246,34 @@ def update_signal_result(
 
     payload = {
         "signal_type": "ENTRY + RESULT",
+
         "result": signal.get("result"),
         "r_result": signal.get("r_result"),
+
         "candles_to_result": signal.get(
             "candles_to_result"
         ),
+
         "tracking_target_2r": signal.get(
             "tracking_target_2r"
         ),
+
         "target_price_2r": signal.get(
             "target_price_2r"
         ),
+
         "reached_2r": signal.get(
             "reached_2r"
         ),
+
         "candles_to_2r": signal.get(
             "candles_to_2r"
         ),
+
         "max_r_before_sl": signal.get(
             "max_r_before_sl"
         ),
+
         "updated_at": datetime.utcnow().isoformat(),
     }
 
@@ -491,12 +528,12 @@ def send_telegram_message(
             if response.status_code == 200
             else "error"
         ),
-        "telegram_status_code": (
-            response.status_code
-        ),
-        "telegram_response": (
-            response.text
-        ),
+
+        "telegram_status_code":
+            response.status_code,
+
+        "telegram_response":
+            response.text,
     }
 
 
@@ -592,13 +629,20 @@ def home():
         "status": "online",
         "app": "Trading ML Filter",
         "model": "Random Forest",
+
         "routes": {
             "train": "/train",
             "webhook": "/webhook",
             "health": "/health",
-            "test_telegram": "/test-telegram",
-            "test_supabase": "/test-supabase",
-            "debug_counts": "/debug-counts",
+
+            "test_telegram":
+                "/test-telegram",
+
+            "test_supabase":
+                "/test-supabase",
+
+            "debug_counts":
+                "/debug-counts",
         },
     }
 
@@ -623,10 +667,12 @@ def train_model():
     if len(rows) < 5:
         return {
             "status": "not_enough_data",
+
             "message": (
                 "Need at least 5 completed "
                 "trades to train."
             ),
+
             "rows_found": len(rows),
         }
 
@@ -653,10 +699,12 @@ def train_model():
     if len(df) < 5:
         return {
             "status": "not_enough_data",
+
             "message": (
                 "Need at least 5 "
                 "WIN/LOSS trades."
             ),
+
             "rows_found": len(df),
         }
 
@@ -689,10 +737,12 @@ def train_model():
     ) < 2:
         return {
             "status": "not_enough_classes",
+
             "message": (
                 "Need both WIN and LOSS "
                 "trades to train."
             ),
+
             "rows_found": len(df),
         }
 
@@ -705,21 +755,27 @@ def train_model():
         ) = train_test_split(
             X,
             y,
+
             test_size=0.25,
+
             random_state=42,
+
             stratify=y,
         )
 
     else:
         X_train = X
         X_test = X
+
         y_train = y
         y_test = y
 
     model = RandomForestClassifier(
         n_estimators=300,
         max_depth=6,
+
         random_state=42,
+
         class_weight="balanced",
     )
 
@@ -751,36 +807,52 @@ def train_model():
             FEATURE_COLUMNS,
             model.feature_importances_,
         ),
+
         key=lambda x: x[1],
+
         reverse=True,
     )
 
     return {
         "status": "trained",
-        "model_version": MODEL_VERSION,
-        "rows_used": len(df),
-        "accuracy": round(
-            float(accuracy),
-            4,
-        ),
-        "win_count": int(
-            (
-                df["target"] == 1
-            ).sum()
-        ),
-        "loss_count": int(
-            (
-                df["target"] == 0
-            ).sum()
-        ),
+
+        "model_version":
+            MODEL_VERSION,
+
+        "rows_used":
+            len(df),
+
+        "accuracy":
+            round(
+                float(accuracy),
+                4,
+            ),
+
+        "win_count":
+            int(
+                (
+                    df["target"] == 1
+                ).sum()
+            ),
+
+        "loss_count":
+            int(
+                (
+                    df["target"] == 0
+                ).sum()
+            ),
+
         "top_features": [
             {
                 "feature": feature,
-                "importance": round(
-                    float(importance),
-                    4,
-                ),
+
+                "importance":
+                    round(
+                        float(importance),
+                        4,
+                    ),
             }
+
             for feature, importance
             in feature_importance[:10]
         ],
@@ -856,6 +928,7 @@ async def tradingview_webhook(
 
         return {
             "status": "error",
+
             "message": (
                 "Missing id_trade"
             ),
@@ -882,22 +955,30 @@ async def tradingview_webhook(
 
         return {
             "status": "result_processed",
-            "id_trade": id_trade,
-            "symbol": signal.get(
-                "symbol"
-            ),
-            "side": signal.get(
-                "side"
-            ),
-            "result": signal.get(
-                "result"
-            ),
-            "supabase_update_status": (
-                update_status
-            ),
-            "supabase_update_response": (
-                update_response
-            ),
+
+            "id_trade":
+                id_trade,
+
+            "symbol":
+                signal.get(
+                    "symbol"
+                ),
+
+            "side":
+                signal.get(
+                    "side"
+                ),
+
+            "result":
+                signal.get(
+                    "result"
+                ),
+
+            "supabase_update_status":
+                update_status,
+
+            "supabase_update_response":
+                update_response,
         }
 
     if signal_type != "ENTRY":
@@ -908,6 +989,7 @@ async def tradingview_webhook(
 
         return {
             "status": "ignored",
+
             "message": (
                 f"Signal type ignored: "
                 f"{signal_type}"
@@ -919,7 +1001,9 @@ async def tradingview_webhook(
     )
 
     probability = None
+
     decision = "NO_MODEL"
+
     telegram_result = None
 
     if (
@@ -1027,36 +1111,51 @@ async def tradingview_webhook(
         )
 
     return {
-        "status": "entry_processed",
-        "id_trade": id_trade,
-        "symbol": signal.get(
-            "symbol"
-        ),
-        "side": signal.get(
-            "side"
-        ),
-        "timeframe": signal.get(
-            "timeframe"
-        ),
-        "probability": (
-            round(
-                probability,
-                4,
-            )
-            if probability
-            is not None
-            else None
-        ),
-        "decision": decision,
-        "supabase_insert_status": (
-            insert_status
-        ),
-        "supabase_insert_response": (
-            insert_response
-        ),
-        "telegram_result": (
-            telegram_result
-        ),
+        "status":
+            "entry_processed",
+
+        "id_trade":
+            id_trade,
+
+        "symbol":
+            signal.get(
+                "symbol"
+            ),
+
+        "side":
+            signal.get(
+                "side"
+            ),
+
+        "timeframe":
+            signal.get(
+                "timeframe"
+            ),
+
+        "probability":
+            (
+                round(
+                    probability,
+                    4,
+                )
+
+                if probability
+                is not None
+
+                else None
+            ),
+
+        "decision":
+            decision,
+
+        "supabase_insert_status":
+            insert_status,
+
+        "supabase_insert_response":
+            insert_response,
+
+        "telegram_result":
+            telegram_result,
     }
 
 
@@ -1076,6 +1175,7 @@ async def score_test(
     ):
         return {
             "status": "no_model",
+
             "message": (
                 "Train the model first "
                 "using /train."
@@ -1103,11 +1203,15 @@ async def score_test(
 
     return {
         "status": "scored",
-        "probability": round(
-            probability,
-            4,
-        ),
-        "decision": decision,
+
+        "probability":
+            round(
+                probability,
+                4,
+            ),
+
+        "decision":
+            decision,
     }
 
 
@@ -1124,33 +1228,43 @@ def test_supabase():
                 "id,id_trade,symbol,result,"
                 "ml_probability,ml_decision"
             ),
+
             "limit": "5",
-            "order": "created_at.desc",
+
+            "order":
+                "created_at.desc",
         }
 
         response = requests.get(
             url,
-            headers=supabase_headers(),
-            params=params,
+
+            headers=
+                supabase_headers(),
+
+            params=
+                params,
         )
 
         return {
-            "status": (
-                "connected"
-                if response.status_code == 200
-                else "error"
-            ),
-            "supabase_status_code": (
-                response.status_code
-            ),
-            "supabase_response": (
-                response.json()
-                if response.text
-                else []
-            ),
-            "raw_response": (
-                response.text
-            ),
+            "status":
+                (
+                    "connected"
+                    if response.status_code == 200
+                    else "error"
+                ),
+
+            "supabase_status_code":
+                response.status_code,
+
+            "supabase_response":
+                (
+                    response.json()
+                    if response.text
+                    else []
+                ),
+
+            "raw_response":
+                response.text,
         }
 
     except Exception as e:
@@ -1170,7 +1284,10 @@ def debug_counts():
 
         response = requests.get(
             url,
-            headers=supabase_headers(),
+
+            headers=
+                supabase_headers(),
+
             params={
                 "select": (
                     "id_trade,symbol,"
@@ -1180,10 +1297,11 @@ def debug_counts():
                     "ml_decision,"
                     "created_at"
                 ),
+
                 "limit": "20",
-                "order": (
-                    "created_at.desc"
-                ),
+
+                "order":
+                    "created_at.desc",
             },
         )
 
@@ -1193,12 +1311,12 @@ def debug_counts():
         ):
             return {
                 "status": "error",
-                "code": (
-                    response.status_code
-                ),
-                "response": (
-                    response.text
-                ),
+
+                "code":
+                    response.status_code,
+
+                "response":
+                    response.text,
             }
 
         recent_rows = (
@@ -1208,7 +1326,10 @@ def debug_counts():
         all_response = (
             requests.get(
                 url,
-                headers=supabase_headers(),
+
+                headers=
+                    supabase_headers(),
+
                 params={
                     "select": (
                         "result,"
@@ -1220,7 +1341,9 @@ def debug_counts():
         )
 
         result_counts = {}
+
         signal_type_counts = {}
+
         ml_decision_counts = {}
 
         if (
@@ -1298,18 +1421,18 @@ def debug_counts():
 
         return {
             "status": "connected",
-            "recent_rows": (
-                recent_rows
-            ),
-            "result_counts": (
-                result_counts
-            ),
-            "signal_type_counts": (
-                signal_type_counts
-            ),
-            "ml_decision_counts": (
-                ml_decision_counts
-            ),
+
+            "recent_rows":
+                recent_rows,
+
+            "result_counts":
+                result_counts,
+
+            "signal_type_counts":
+                signal_type_counts,
+
+            "ml_decision_counts":
+                ml_decision_counts,
         }
 
     except Exception as e:
