@@ -721,6 +721,19 @@ def train_model():
 
 @app.post("/webhook")
 async def tradingview_webhook(request: Request):
+
+
+    # Temporary webhook diagnostic
+    raw_body = await request.body()
+    body_text = raw_body.decode("utf-8", errors="replace")
+
+    # Hide the webhook secret in logs
+    safe_body = body_text.replace(
+        WEBHOOK_SECRET, "***"
+    ) if WEBHOOK_SECRET else body_text
+
+    print("WEBHOOK ACTUAL MESSAGE:", repr(safe_body))
+
     """TradingView ENTRY -> exact 24 fields -> signals_ETH only.
 
     Does not call the previous ML model, Telegram, RESULT updater or
