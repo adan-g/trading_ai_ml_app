@@ -1,12 +1,15 @@
 import os
 import json
+import asyncio
+import secrets
+from decimal import Decimal, InvalidOperation
 import pickle
 from datetime import datetime
 from typing import Dict, Any
 
 import pandas as pd
 import requests
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, HTTPException
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.model_selection import train_test_split
 from sklearn.metrics import accuracy_score
@@ -25,6 +28,81 @@ TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
 TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID")
 
 TABLE_NAME = "signals"
+
+
+# NEW signals_ETH webhook: this is separate from the legacy "signals" table.
+# created_at is intentionally NOT sent; Supabase supplies it automatically.
+ETH_TABLE_NAME = "signals_ETH"
+ETH_FIELDS = (
+    "id_trade", "symbol", "timeframe", "side", "signal_type",
+    "entry_price", "stop_loss", "take_profit", "risk_reward",
+    "sweep_30m_found", "sweep_30m_bars_ago", "sweep_30m_level",
+    "sweep_30m_distance_pct", "sweep_30m_distance_atr",
+    "sweep_1h_found", "sweep_1h_bars_ago", "sweep_1h_level",
+    "sweep_1h_distance_pct", "sweep_1h_distance_atr",
+    "sweep_4h_found", "sweep_4h_bars_ago", "sweep_4h_level",
+    "sweep_4h_distance_pct", "sweep_4h_distance_atr",
+)
+ETH_BOOLEAN_FIELDS = {"sweep_30m_found", "sweep_1h_found", "sweep_4h_found"}
+ETH_INTEGER_FIELDS = {"sweep_30m_bars_ago", "sweep_1h_bars_ago", "sweep_4h_bars_ago"}
+ETH_NUMERIC_FIELDS = {
+    "entry_price", "stop_loss", "take_profit", "risk_reward",
+    "sweep_30m_level", "sweep_30m_distance_pct", "sweep_30m_distance_atr",
+    "sweep_1h_level", "sweep_1h_distance_pct", "sweep_1h_distance_atr",
+    "sweep_4h_level", "sweep_4h_distance_pct", "sweep_4h_distance_atr",
+}
+
+
+def clean_eth_entry_signal(signal: Dict[str, Any]) -> Dict[str, Any]:
+    """Accept exactly the 24 signals_ETH columns and validate their SQL types."""
+    missing = [field for field in ETH_FIELDS if field not in signal]
+    if missing:
+        raise HTTPException(status_code=422, detail=f"Missing fields: {', '.join(missing)}")
+
+    payload = {}
+    for field in ETH_FIELDS:
+        value = signal[field]
+        if value is None or value == "":
+            payload[field] = None
+            continue
+
+        if field in ETH_BOOLEAN_FIELDS:
+            if isinstance(value, bool):
+                payload[field] = value
+            elif isinstance(value, str) and value.strip().lower() in ("true", "false"):
+                payload[field] = value.strip().lower() == "true"
+            else:
+                raise HTTPException(status_code=422, detail=f"Invalid boolean: {field}")
+        elif field in ETH_INTEGER_FIELDS or field in ETH_NUMERIC_FIELDS:
+            try:
+                if isinstance(value, bool):
+                    raise ValueError("Boolean is not numeric")
+                number = Decimal(str(value))
+                if not number.is_finite():
+                    raise ValueError("Non-finite number")
+                if field in ETH_INTEGER_FIELDS:
+                    if number != number.to_integral_value():
+                        raise ValueError("Not an integer")
+                    payload[field] = int(number)
+                else:
+                    # Send a JSON number, not an empty string, for SQL NUMERIC.
+                    payload[field] = float(number)
+            except (InvalidOperation, ValueError, OverflowError):
+                raise HTTPException(status_code=422, detail=f"Invalid number: {field}")
+        else:
+            payload[field] = str(value).strip()
+
+    if payload["signal_type"] != "ENTRY":
+        raise HTTPException(status_code=422, detail="Only ENTRY messages are accepted")
+    if payload["side"] not in ("LONG", "SHORT"):
+        raise HTTPException(status_code=422, detail="side must be LONG or SHORT")
+    for required in ("id_trade", "symbol", "timeframe", "entry_price", "risk_reward"):
+        if payload[required] is None or payload[required] == "":
+            raise HTTPException(status_code=422, detail=f"Missing required value: {required}")
+    for required in ETH_BOOLEAN_FIELDS:
+        if payload[required] is None:
+            raise HTTPException(status_code=422, detail=f"Missing required boolean: {required}")
+    return payload
 
 MODEL_FILE = "/var/data/random_forest_model.pkl"
 ENCODERS_FILE = "/var/data/label_encoders.pkl"
@@ -642,268 +720,61 @@ def train_model():
 
 
 @app.post("/webhook")
-async def tradingview_webhook(
-    request: Request,
-):
-    signal = await request.json()
+async def tradingview_webhook(request: Request):
+    """TradingView ENTRY -> exact 24 fields -> signals_ETH only.
 
-    print(
-        "========== NEW WEBHOOK RECEIVED =========="
-    )
+    Does not call the previous ML model, Telegram, RESULT updater or
+    old signals table. It does not submit created_at.
+    """
+    try:
+        signal = await request.json()
+    except (ValueError, UnicodeDecodeError):
+        raise HTTPException(status_code=400, detail="Invalid JSON")
 
-    print(
-        "RAW SIGNAL:",
-        signal,
-    )
+    if not isinstance(signal, dict):
+        raise HTTPException(status_code=400, detail="JSON body must be an object")
 
-    if signal.get("secret") != WEBHOOK_SECRET:
-        print(
-            "UNAUTHORIZED: wrong secret"
-        )
-
-        print(
-            "RECEIVED SECRET:",
-            signal.get("secret"),
-        )
-
-        return {
-            "status": "unauthorized",
-            "received_secret": signal.get(
-                "secret"
-            ),
-        }
-
-    signal_type = str(
-        signal.get(
-            "signal_type",
-            "",
-        )
-    ).upper().strip()
-
-    id_trade = signal.get(
-        "id_trade"
-    )
-
-    print(
-        "SIGNAL TYPE:",
-        signal_type,
-    )
-
-    print(
-        "ID TRADE:",
-        id_trade,
-    )
-
-    print(
-        "SYMBOL:",
-        signal.get("symbol"),
-    )
-
-    print(
-        "TIMEFRAME:",
-        signal.get("timeframe"),
-    )
-
-    if not id_trade:
-        print(
-            "ERROR: Missing id_trade"
-        )
-
-        return {
-            "status": "error",
-            "message": "Missing id_trade",
-        }
-
-    # ====================================================
-    # RESULT ALERT
-    # Update existing Supabase row with WIN/LOSS result
-    # ====================================================
-
-    if signal_type == "RESULT":
-        (
-            update_status,
-            update_response,
-        ) = update_signal_result(
-            id_trade,
-            signal,
-        )
-
-        print(
-            "RESULT UPDATE STATUS:",
-            update_status,
-        )
-
-        print(
-            "RESULT UPDATE RESPONSE:",
-            update_response,
-        )
-
-        return {
-            "status": "result_processed",
-            "id_trade": id_trade,
-            "symbol": signal.get("symbol"),
-            "side": signal.get("side"),
-            "result": signal.get("result"),
-            "supabase_update_status": (
-                update_status
-            ),
-            "supabase_update_response": (
-                update_response
-            ),
-        }
-
-    # ====================================================
-    # ENTRY ALERT
-    # Score first if model exists.
-    # If no model, insert anyway.
-    # Telegram only if decision is SEND.
-    # ====================================================
-
-    if signal_type != "ENTRY":
-        print(
-            "IGNORED SIGNAL TYPE:",
-            signal_type,
-        )
-
-        return {
-            "status": "ignored",
-            "message": (
-                f"Signal type ignored: "
-                f"{signal_type}"
-            ),
-        }
-
-    model, encoders = load_model()
-
-    probability = None
-
-    decision = "NO_MODEL"
-
-    telegram_result = None
-
-    if (
-        model is None
-        or encoders is None
+    # Auth is checked before any database write. Never log or return the secret.
+    provided_secret = signal.get("secret")
+    if not isinstance(provided_secret, str) or not secrets.compare_digest(
+        provided_secret, WEBHOOK_SECRET
     ):
-        print(
-            "NO MODEL FOUND - "
-            "INSERTING ENTRY ANYWAY"
-        )
+        raise HTTPException(status_code=401, detail="Unauthorized")
 
-        signal["ml_probability"] = None
+    signal_type = str(signal.get("signal_type", "")).strip().upper()
+    if signal_type != "ENTRY":
+        return {"status": "ignored", "reason": "Only ENTRY signals are collected"}
 
-        signal["ml_decision"] = (
-            "NO_MODEL"
-        )
+    payload = clean_eth_entry_signal(signal)
 
-        signal["model_version"] = None
-
-    else:
-        X_signal = prepare_single_signal(
-            signal,
-            encoders,
-        )
-
-        probability = float(
-            model.predict_proba(
-                X_signal
-            )[0][1]
-        )
-
-        decision = (
-            "SEND"
-            if probability >= ML_THRESHOLD
-            else "SKIP"
-        )
-
-        signal["ml_probability"] = (
-            probability
-        )
-
-        signal["ml_decision"] = (
-            decision
-        )
-
-        signal["model_version"] = (
-            MODEL_VERSION
-        )
-
-        print(
-            "ML PROBABILITY:",
-            probability,
-        )
-
-        print(
-            "ML DECISION:",
-            decision,
-        )
-
-    # Insert into Supabase AFTER ML values are added
+    if not SUPABASE_URL or not SUPABASE_KEY:
+        raise HTTPException(status_code=503, detail="Supabase environment variables are missing")
 
     try:
-        (
-            insert_status,
-            insert_response,
-        ) = insert_raw_signal(
-            signal
+        response = await asyncio.to_thread(
+            requests.post,
+            f"{SUPABASE_URL.rstrip('/')}/rest/v1/{ETH_TABLE_NAME}",
+            headers={**supabase_headers(), "Prefer": "return=minimal"},
+            json=payload,
+            timeout=12,
+        )
+    except requests.RequestException:
+        raise HTTPException(status_code=502, detail="Supabase request failed")
+
+    if response.status_code not in (200, 201, 204):
+        # Preserve meaningful database errors for diagnosis, without exposing keys.
+        print("signals_ETH insertion failed:", response.status_code, response.text[:500])
+        raise HTTPException(
+            status_code=502,
+            detail={"supabase_status": response.status_code, "error": response.text[:500]},
         )
 
-    except Exception as e:
-        insert_status = "error"
-        insert_response = str(e)
-
-    print(
-        "SUPABASE INSERT STATUS:",
-        insert_status,
-    )
-
-    print(
-        "SUPABASE INSERT RESPONSE:",
-        insert_response,
-    )
-
-    # Send Telegram only if ML says SEND
-
-    if decision == "SEND":
-        telegram_result = (
-            send_telegram_alert(
-                signal,
-                probability,
-                decision,
-            )
-        )
-
-        print(
-            "TELEGRAM RESULT:",
-            telegram_result,
-        )
-
+    print("signals_ETH INSERTED:", payload["id_trade"], response.status_code)
     return {
-        "status": "entry_processed",
-        "id_trade": id_trade,
-        "symbol": signal.get("symbol"),
-        "side": signal.get("side"),
-        "timeframe": signal.get(
-            "timeframe"
-        ),
-        "probability": (
-            round(
-                probability,
-                4,
-            )
-            if probability is not None
-            else None
-        ),
-        "decision": decision,
-        "supabase_insert_status": (
-            insert_status
-        ),
-        "supabase_insert_response": (
-            insert_response
-        ),
-        "telegram_result": (
-            telegram_result
-        ),
+        "status": "inserted",
+        "table": ETH_TABLE_NAME,
+        "id_trade": payload["id_trade"],
+        "supabase_status_code": response.status_code,
     }
 
 
