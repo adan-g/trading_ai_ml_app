@@ -726,12 +726,26 @@ async def tradingview_webhook(request: Request):
     Does not call the previous ML model, Telegram, RESULT updater or
     old signals table. It does not submit created_at.
     """
+    # Minimal diagnostic only: do NOT log the raw body or the webhook secret.
+    print(
+        "ETH WEBHOOK RECEIVED:",
+        "content_type=", request.headers.get("content-type", "<missing>"),
+        "body_bytes=", len(await request.body()),
+    )
     try:
         signal = await request.json()
-    except (ValueError, UnicodeDecodeError):
+    except (ValueError, UnicodeDecodeError) as exc:
+        print(
+            "ETH WEBHOOK INVALID JSON:",
+            "error_type=", type(exc).__name__,
+            "reason=", getattr(exc, "msg", "Cannot decode JSON"),
+            "line=", getattr(exc, "lineno", None),
+            "column=", getattr(exc, "colno", None),
+        )
         raise HTTPException(status_code=400, detail="Invalid JSON")
 
     if not isinstance(signal, dict):
+        print("ETH WEBHOOK NON-OBJECT JSON TYPE:", type(signal).__name__)
         raise HTTPException(status_code=400, detail="JSON body must be an object")
 
     # Auth is checked before any database write. Never log or return the secret.
