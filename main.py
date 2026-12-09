@@ -202,12 +202,13 @@ DISTANCE_COLUMNS = [
 # SUPABASE HELPERS
 # ====================================================
 
+
 def supabase_headers():
     return {
         "apikey": SUPABASE_KEY,
-        "Authorization": f"Bearer {SUPABASE_KEY}",
         "Content-Type": "application/json",
     }
+
 
 
 def clean_signal_for_supabase(signal: Dict[str, Any]):
